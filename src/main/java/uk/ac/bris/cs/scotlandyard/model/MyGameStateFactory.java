@@ -26,7 +26,7 @@ public final class MyGameStateFactory implements Factory<GameState> {
 		private final Player mrX;
 		private final ImmutableList<Player> detectives;
 		private final ImmutableList<LogEntry> log;
-		private final ImmutableSet<Move> moves;
+		private ImmutableSet<Move> moves;
 		private final ImmutableSet<Piece> winner;
 		private final ImmutableSet<Piece> remaining;
 
@@ -102,7 +102,7 @@ public final class MyGameStateFactory implements Factory<GameState> {
 			this.log = log;
 			this.mrX = mrX;
 			this.detectives = detectives;
-			this.winner = ImmutableSet.of();
+
 			Set<Move> allmoves = new HashSet<>();
 			//allmoves.addAll(makeSingleMoves(setup,detectives,mrX,mrX.location()));
 			for (Piece i : remaining){
@@ -116,8 +116,14 @@ public final class MyGameStateFactory implements Factory<GameState> {
 					allmoves.addAll(makeSingleMoves(setup, detectives, detective, detective.location()));
 				}
 			}
-			this.moves = ImmutableSet.copyOf(allmoves);
+			ImmutableSet<Move> computedMoves = ImmutableSet.copyOf(allmoves);
 
+			this.winner = computeWinner(computedMoves);
+
+			if (!winner.isEmpty())
+				this.moves = ImmutableSet.of();
+			else
+				this.moves = computedMoves;
 
 
 
@@ -129,9 +135,207 @@ public final class MyGameStateFactory implements Factory<GameState> {
 			if (move == null) throw new NullPointerException("move is null");
 			if (!moves.contains(move)) throw new IllegalArgumentException("Illegal move");
 
-			return null;
+			return move.accept(new Move.FunctionalVisitor<>(
+					singleMove -> advanceSingleMove(singleMove),
+					doubleMove -> advanceDoubleMove(doubleMove)));
+		}
+		private boolean anyDetectiveIn(Set<Piece> pieces) {
+			for (Piece piece : pieces) {
+				Player detective = findDetectiveByPiece(detectives, piece);
+				if (!makeSingleMoves(setup, detectives, detective, detective.location()).isEmpty()) {
+					return true;
+				}
+			}
+			return false;
+		}
+		private ImmutableSet<Piece> allDetectivePieces() {
+			Set<Piece> pieces = new HashSet<>();
+			for (Player detective : detectives) {
+				pieces.add(detective.piece());
+			}
+			return ImmutableSet.copyOf(pieces);
 		}
 
+		private boolean allDetectivesStuckForever() {
+			for (Player detective : detectives) {
+				if (!makeSingleMoves(setup, detectives, detective, detective.location()).isEmpty()) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		private GameState advanceSingleMove(Move.SingleMove move) {
+			if (move.commencedBy().isMrX()) {
+
+				Map<ScotlandYard.Ticket, Integer> newTickets = new HashMap<>(mrX.tickets());
+				newTickets.put(move.ticket, newTickets.get(move.ticket) - 1);
+
+				Player newMrX = new Player(
+						mrX.piece(),
+						ImmutableMap.copyOf(newTickets),
+						move.destination
+				);
+
+				List<LogEntry> tempLog = new ArrayList<>(log);
+				boolean reveal = setup.moves.get(log.size());
+				if (reveal) {
+					tempLog.add(LogEntry.reveal(move.ticket, move.destination));
+				} else {
+					tempLog.add(LogEntry.hidden(move.ticket));
+				}
+				ImmutableList<LogEntry> newLog = ImmutableList.copyOf(tempLog);
+
+				Set<Piece> nextRemaining = new HashSet<>();
+				for (Player detective : detectives) {
+					nextRemaining.add(detective.piece());
+				}
+
+				return new MyGameState(
+						setup,
+						ImmutableSet.copyOf(nextRemaining),
+						newLog,
+						newMrX,
+						detectives
+				);
+			}
+			else{
+				Player oldDetective = findDetectiveByPiece(detectives, move.commencedBy());
+
+				Map<ScotlandYard.Ticket, Integer> detectiveTickets = new HashMap<>(oldDetective.tickets());
+				detectiveTickets.put(move.ticket, detectiveTickets.get(move.ticket) - 1);
+
+				Player newDetective = new Player(
+						oldDetective.piece(),
+						ImmutableMap.copyOf(detectiveTickets),
+						move.destination
+				);
+
+				Map<ScotlandYard.Ticket, Integer> mrXTickets = new HashMap<>(mrX.tickets());
+				mrXTickets.put(move.ticket, mrXTickets.get(move.ticket) + 1);
+
+				Player newMrX = new Player(
+						mrX.piece(),
+						ImmutableMap.copyOf(mrXTickets),
+						mrX.location()
+				);
+
+				List<Player> newDetectivesList = new ArrayList<>();
+				for (Player detective : detectives) {
+					if (detective.piece() == move.commencedBy()) {
+						newDetectivesList.add(newDetective);
+					} else {
+						newDetectivesList.add(detective);
+					}
+				}
+				ImmutableList<Player> newDetectives = ImmutableList.copyOf(newDetectivesList);
+
+				Set<Piece> nextRemaining = new HashSet<>(remaining);
+				nextRemaining.remove(move.commencedBy());
+
+				if (nextRemaining.isEmpty() || !anyDetectiveIn(nextRemaining)) {
+					nextRemaining.clear();
+					nextRemaining.add(Piece.MrX.MRX);
+				}
+
+				return new MyGameState(
+						setup,
+						ImmutableSet.copyOf(nextRemaining),
+						log,
+						newMrX,
+						newDetectives
+				);
+			}
+			//return null;
+		}
+
+		private GameState advanceDoubleMove(Move.DoubleMove move) {
+			Map<ScotlandYard.Ticket, Integer> newTickets = new HashMap<>(mrX.tickets());
+
+			newTickets.put(move.ticket1, newTickets.get(move.ticket1) - 1);
+			newTickets.put(move.ticket2, newTickets.get(move.ticket2) - 1);
+			newTickets.put(ScotlandYard.Ticket.DOUBLE,
+					newTickets.get(ScotlandYard.Ticket.DOUBLE) - 1);
+
+			Player newMrX = new Player(
+					mrX.piece(),
+					ImmutableMap.copyOf(newTickets),
+					move.destination2
+			);
+
+			List<LogEntry> tempLog = new ArrayList<>(log);
+
+			boolean reveal1 = setup.moves.get(log.size());
+			if (reveal1) {
+				tempLog.add(LogEntry.reveal(move.ticket1, move.destination1));
+			} else {
+				tempLog.add(LogEntry.hidden(move.ticket1));
+			}
+
+			boolean reveal2 = setup.moves.get(log.size() + 1);
+			if (reveal2) {
+				tempLog.add(LogEntry.reveal(move.ticket2, move.destination2));
+			} else {
+				tempLog.add(LogEntry.hidden(move.ticket2));
+			}
+
+			ImmutableList<LogEntry> newLog = ImmutableList.copyOf(tempLog);
+
+			Set<Piece> nextRemaining = new HashSet<>();
+			for (Player detective : detectives) {
+				nextRemaining.add(detective.piece());
+			}
+
+			return new MyGameState(
+					setup,
+					ImmutableSet.copyOf(nextRemaining),
+					newLog,
+					newMrX,
+					detectives
+			);
+		}
+
+		private boolean detectivesHaveNoMoves() {
+			for (Player detective : detectives) {
+				if (!makeSingleMoves(setup, detectives, detective, detective.location()).isEmpty()) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		private ImmutableSet<Piece> computeWinner(ImmutableSet<Move> computedMoves) {
+
+			// 1. 侦探抓到 MrX
+			for (Player detective : detectives) {
+				if (detective.location() == mrX.location()) {
+					return allDetectivePieces();
+				}
+			}
+
+			// 2. 轮到 MrX，但 MrX 无路可走 -> 侦探赢
+			if (remaining.contains(Piece.MrX.MRX) && computedMoves.isEmpty()
+					&& log.size() < setup.moves.size()) {
+				return allDetectivePieces();
+			}
+
+			// 3. MrX 日志已满，并且侦探最后一轮也已经结束 -> MrX 赢
+			if (log.size() == setup.moves.size() && remaining.contains(Piece.MrX.MRX)) {
+				return ImmutableSet.of(Piece.MrX.MRX);
+			}
+
+			// 4. 全体侦探彻底再也不能动 -> MrX 赢
+			if (allDetectivesStuckForever()) {
+				return ImmutableSet.of(Piece.MrX.MRX);
+			}
+
+			// 5. 当前是侦探回合，但当前侦探阵营一个都动不了 -> MrX 赢
+			if (!remaining.contains(Piece.MrX.MRX) && computedMoves.isEmpty()) {
+				return ImmutableSet.of(Piece.MrX.MRX);
+			}
+
+			return ImmutableSet.of();
+		}
 		@Override
 		public @NonNull GameSetup getSetup() {
 			return this.setup;
